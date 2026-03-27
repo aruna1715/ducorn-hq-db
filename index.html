@@ -1,0 +1,1346 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>DuCorn Intelligence HQ</title>
+<script>
+/* ══════════════════════════════════════════════════════════
+   DuCorn Board Dashboard — Secure Edition
+   All API calls route through the Cloudflare Worker proxy.
+   No API keys are stored in this file.
+   ══════════════════════════════════════════════════════════ */
+
+// Worker URL — your deployed Cloudflare Worker
+var WORKER_URL = 'https://api.ducorn-hq.live';
+
+// Board token — entered at login, stored in sessionStorage only
+// Never hardcoded here. Set in Cloudflare Worker env as BOARD_TOKEN.
+var BOARD_TOKEN = sessionStorage.getItem('ducorn_board_token') || '';
+
+function getHeaders(){
+  return { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + BOARD_TOKEN };
+}
+</script>
+<!-- React — no Babel needed, using React.createElement directly -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+<!-- Three.js + loaders -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/utils/SkeletonUtils.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/fflate@0.6.9/umd/index.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/FBXLoader.js"></script>
+<style>
+*,*::before,*::after{margin:0;padding:0;box-sizing:border-box}
+html,body,#root{height:100%;overflow:hidden}
+body{background:#08080f;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;color:#c2c0b6}
+::-webkit-scrollbar{width:4px}
+::-webkit-scrollbar-track{background:#0a0a12}
+::-webkit-scrollbar-thumb{background:#1a1a3e;border-radius:2px}
+input::placeholder{color:#2a2a5e}
+input:focus{outline:none;border-color:#534AB7!important}
+button:focus{outline:none}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.3}}
+@keyframes fadeIn{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:translateY(0)}}
+@keyframes slideIn{from{opacity:0;transform:translateX(14px)}to{opacity:1;transform:translateX(0)}}
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script>
+'use strict';
+
+/* ══════════════════════════════════════════════════════════
+   ▶  STEP 1: PASTE YOUR CLAUDE API KEY BELOW
+   ══════════════════════════════════════════════════════════
+   Get your key from: https://console.anthropic.com/settings/keys
+   
+   Keep this file private after adding your key.
+══════════════════════════════════════════════════════════ */
+// API key removed — calls route through Worker at WORKER_URL
+
+/* ══════════════════════════════════════════════════════════
+   SECTION 1 — SHARED DATA
+══════════════════════════════════════════════════════════ */
+var AGENTS = [
+  {id:'ARIA', role:'Intelligence & Research',       status:'ACTIVE',color:'#EF9F27',threads:['DC-ARIA-RESEARCH-02','DC-BRAND-01b','V3 Pain Points'],          bio:'Lead researcher. Synthesises live intelligence into board-ready evidence.'},
+  {id:'ATLAS',role:'Strategy & Evaluation',         status:'IDLE',  color:'#7F77DD',threads:['Model C Matrix 36/35/31','Vertical Sequencing'],                 bio:'Strategic frameworks and evaluation matrices. Calm under pressure.'},
+  {id:'OPUS', role:'Operations & Brand Rules',      status:'IDLE',  color:'#B4B2A9',threads:['DC-OPS-BRAND-02 Draft','Brand Rules Master'],                    bio:'Custodian of DuCorn operating rules and brand standards.'},
+  {id:'SAGE', role:'Content & Growth',              status:'ACTIVE',color:'#1D9E75',threads:['V1 Content Strategy','SEO Architecture','Newsletter Flywheel'],   bio:'Content architect. Builds systems that compound over time.'},
+  {id:'NOVA', role:'Product & Launch',              status:'ACTIVE',color:'#378ADD',threads:['Phase 1 Launch Plan','Pricing Architecture','GTM Checklist'],     bio:'Product launcher. Moves fast from insight to market.'},
+  {id:'ECHO', role:'Communications',                status:'IDLE',  color:'#D85A30',threads:['RevPulse.ai Copy Deck','AI Disclosure Templates'],                bio:'Messaging and communications lead. Sharp on narrative.'},
+  {id:'REX',  role:'Head of Engineering',           status:'IDLE',  color:'#63991F',threads:['Infrastructure Roadmap','Dev Pipeline v2','System Architecture'],bio:'Engineering lead. Owns the stack from infra to deployment.'},
+  {id:'CLEO', role:'Head of Client Success',        status:'ACTIVE',color:'#0F8E6E',threads:['Subscriber-Retainer Journey','V3 Strategic Review'],              bio:'Client success lead. Manages the subscriber-to-retainer pipeline.'},
+  {id:'IRIS', role:'Head of IP & Digital Products', status:'ACTIVE',color:'#D4537E',threads:['IP Registry','Digital Product Roadmap','Licensing Framework'],    bio:'IP and digital product lead. Protects and monetises DuCorn assets.'},
+];
+
+/* ══════════════════════════════════════════════════════════════════════
+   PAPERCLIP INTEGRATION CONFIG
+   ─────────────────────────────────────────────────────────────────────
+   To activate: set enabled=true, then fill in:
+     endpoint → your Paperclip API base URL
+     apiKey   → your Paperclip API key (or use a server-side proxy)
+     agentMap → maps each DuCorn agent ID to its Paperclip agent/thread ID
+
+   Message format sent to Paperclip:
+     POST endpoint/chat  { agent_id, messages:[{role,content}], task }
+   Task assignment format:
+     POST endpoint/tasks { agent_id, task_title, task_body, due_date, assigned_by }
+
+   If enabled=false, all calls fall back to direct Claude API.
+══════════════════════════════════════════════════════════════════════ */
+var PAPERCLIP = {
+  enabled:      true,
+  endpoint:     WORKER_URL + '/api/paperclip',
+  apiKey:       '', // Not used — Worker handles auth
+  agentMap: {
+    ARIA:  'b326e833-4a82-4214-8a32-cfde3582d689',
+    ATLAS: 'cb004fe9-9614-41cf-ace3-4ca0a5cf7786',
+    OPUS:  '3a56dda0-d84e-411a-b7cd-0551660b98d8',
+    REX:   'e1fc58c8-f425-4ac8-8946-56d46a3bce96',
+    NOVA:  '9d312cc9-0feb-47ae-abcf-199afd05f0ea',
+    ECHO:  '20fa0e8f-22fd-421c-9ede-f541c0144798',
+    CLEO:  'f51dd67e-c545-4707-b3e5-937f49f671e9',
+    SAGE:  '42968c1c-6379-405a-947b-4efd463b9830',
+    IRIS:  'b60267e2-b05c-4779-8fd0-774b49a0e453',
+  },
+  useAgentNames: false,
+};
+
+var ACTIVITY = [
+  'ARIA cross-referencing V3 pain points against live market data',
+  'SAGE deploying newsletter flywheel — batch 4 of 6',
+  'NOVA finalising GTM checklist for Phase 1 launch',
+  'CLEO conducting strategic review with subscriber cohort',
+  'IRIS updating IP registry with new digital asset filings',
+  'ATLAS running Model C matrix — 36/35/31',
+  'REX reviewing infrastructure deployment pipeline',
+  'ECHO refining AI disclosure templates v2',
+  'OPUS updating brand rules — section 4 complete',
+  'ARIA briefing board on Q1 competitive intelligence',
+  'NOVA stress-testing pricing architecture',
+  'CLEO managing subscriber-to-retainer pipeline',
+];
+
+/* ══════════════════════════════════════════════════════════
+   ▶  STEP 2: PASTE YOUR GOOGLE API KEY BELOW
+   ══════════════════════════════════════════════════════════ */
+// Google API key removed — Drive calls route through Worker
+
+var DRIVE_FOLDERS = {
+  ATLAS:'1ZSR4iSz-6w4rdvB6eQ44jA3Ywfq0Fm7K',
+  ARIA: '1e5AbMHmSDijPZStRSKMz2sNQtIEohi18',
+  OPUS: '1aqomH3Q3z2J4pedlXSk8rpSuamCg_qgl',
+  REX:  '1f9gRFytjqqk0wW8tkvYZijBfjiHyqSMx',
+  NOVA: '1d_oA3c1VYKdOg9M5IJInCUNUV0k9Skwo',
+  ECHO: '1BhqlS5XX5htYL_JFbArV04Ii-MiG2iz1',
+  CLEO: '14y1_lHIGb1jCerHmnylcbcVGc-SgeR_K',
+  SAGE: '1-mAxQojmN0rsa56kNf9XwdvZNqkUIbVo',
+  IRIS: '1xu3NM-qR6FGkba_4D_iXakW4iV1wGXJJ',
+};
+
+var DRIVE_LINKS = {
+  ATLAS:'https://drive.google.com/drive/folders/1ZSR4iSz-6w4rdvB6eQ44jA3Ywfq0Fm7K',
+  ARIA: 'https://drive.google.com/drive/folders/1e5AbMHmSDijPZStRSKMz2sNQtIEohi18',
+  OPUS: 'https://drive.google.com/drive/folders/1aqomH3Q3z2J4pedlXSk8rpSuamCg_qgl',
+  REX:  'https://drive.google.com/drive/folders/1f9gRFytjqqk0wW8tkvYZijBfjiHyqSMx',
+  NOVA: 'https://drive.google.com/drive/folders/1d_oA3c1VYKdOg9M5IJInCUNUV0k9Skwo',
+  ECHO: 'https://drive.google.com/drive/folders/1BhqlS5XX5htYL_JFbArV04Ii-MiG2iz1',
+  CLEO: 'https://drive.google.com/drive/folders/14y1_lHIGb1jCerHmnylcbcVGc-SgeR_K',
+  SAGE: 'https://drive.google.com/drive/folders/1-mAxQojmN0rsa56kNf9XwdvZNqkUIbVo',
+  IRIS: 'https://drive.google.com/drive/folders/1xu3NM-qR6FGkba_4D_iXakW4iV1wGXJJ',
+};
+
+async function fetchDriveFolder(agentId){
+  // Calls the Worker proxy — Google API key stays server-side
+  try{
+    var res = await fetch(WORKER_URL+'/api/drive/'+agentId, { headers: getHeaders() });
+    if(res.status===401) return {ok:false,error:'auth'};
+    return await res.json();
+  }catch(e){ return {ok:false,error:e.message}; }
+}
+
+function mimeLabel(mt){
+  if(!mt) return {label:'File',icon:'D'};
+  if(mt==='application/vnd.google-apps.folder')       return {label:'Folder',     icon:'F'};
+  if(mt==='application/vnd.google-apps.document')     return {label:'Doc',        icon:'D'};
+  if(mt==='application/vnd.google-apps.spreadsheet')  return {label:'Sheet',      icon:'S'};
+  if(mt==='application/vnd.google-apps.presentation') return {label:'Slides',     icon:'P'};
+  if(mt==='application/pdf')                          return {label:'PDF',        icon:'P'};
+  if(mt.indexOf('image/')===0)                        return {label:'Image',      icon:'I'};
+  return {label:'File',icon:'D'};
+}
+
+function fmtDate(iso){
+  if(!iso) return '';
+  return new Date(iso).toLocaleDateString('en-GB',{day:'numeric',month:'short',year:'numeric'});
+}
+
+var SBADGE = {
+  ACTIVE:{bg:'#1D9E7520',bd:'#1D9E7566',tx:'#1D9E75'},
+  IDLE:  {bg:'#88878020',bd:'#88878066',tx:'#888780'},
+  WIP:   {bg:'#EF9F2720',bd:'#EF9F2766',tx:'#EF9F27'},
+  DRAFT: {bg:'#378ADD20',bd:'#378ADD66',tx:'#378ADD'},
+  LIVE:  {bg:'#D85A3020',bd:'#D85A3066',tx:'#D85A30'},
+};
+
+var ZOOM_MIN=7, ZOOM_MAX=22, ZOOM_DEFAULT=12;
+var DESK_ROT = Math.PI/4;
+var AVATAR_FACE_ROT = Math.PI;
+var BASE = 'https://raw.githubusercontent.com/aruna1715/ducorn-hq/main/';
+var GLB_FILES = {ARIA:'aria.glb',ATLAS:'atlas.glb',OPUS:'opus.glb',REX:'rex.glb',NOVA:'nova.glb',ECHO:'echo.glb',CLEO:'cleo.glb',SAGE:'sage.glb',IRIS:'iris.glb'};
+var FBX_FILES = {idle:'Breathing%20Idle.fbx',typing:'Typing.fbx',talking:'Talking.fbx'};
+
+function SYS(a){ return 'You are '+a.id+', DuCorn\'s '+a.role+'. One of nine AI agents in DuCorn Intelligence HQ. Active threads: '+a.threads.join(', ')+'. Respond as '+a.id+' in 2-4 sentences.'; }
+
+/* ══════════════════════════════════════════════════════════
+   SECTION 2 — ASSET LOADING
+══════════════════════════════════════════════════════════ */
+/* ── Resilient LoadingManager ──────────────────────────────────────
+   FBX files embed absolute texture paths (e.g. /home/user/Desktop/male_body.fbm).
+   FBXLoader tries to fetch these from GitHub → 404. We intercept them with a
+   URL modifier and return a tiny blank texture URL so the load continues silently.
+   GLB/FBX 404s are caught per-file and replaced with null (procedural fallback).
+──────────────────────────────────────────────────────────────────── */
+var silentManager = new THREE.LoadingManager();
+silentManager.setURLModifier(function(url){
+  // Block any URL that isn't from our known CDNs or GitHub base
+  var allowed = ['raw.githubusercontent.com','cdn.jsdelivr.net','cdnjs.cloudflare.com','unpkg.com'];
+  var isAllowed = allowed.some(function(d){ return url.indexOf(d)!==-1; });
+  if(!isAllowed){
+    // Return a 1x1 transparent PNG data URI — silently replaces missing textures
+    return 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+  }
+  return url;
+});
+silentManager.onError = function(url){ console.warn('[DuCornHQ] Asset skipped (404):', url.split('/').pop()); };
+
+function loadGLTF(url){
+  return new Promise(function(res,rej){
+    new THREE.GLTFLoader(silentManager).load(url, res, undefined, rej);
+  });
+}
+function loadFBX(url){
+  return new Promise(function(res,rej){
+    new THREE.FBXLoader(silentManager).load(url, res, undefined, rej);
+  });
+}
+
+function stripMixamo(clip){
+  var tracks = clip.tracks.map(function(t){
+    var c = t.clone();
+    c.name = c.name.replace(/^mixamorig[: _]?/i,'');
+    return c;
+  });
+  return new THREE.AnimationClip(clip.name, clip.duration, tracks);
+}
+
+function loadAssets(onProgress){
+  var total=12, done=0;
+  function tick(){ onProgress(Math.round((++done/total)*100)); }
+
+  // Load each file individually — a 404 on one agent never blocks the others
+  var glbPromises = AGENTS.map(function(ag){
+    return loadGLTF(BASE+GLB_FILES[ag.id])
+      .then(function(g){ tick(); return [ag.id, g.scene]; })
+      .catch(function(e){
+        tick();
+        console.warn('[DuCornHQ] GLB not found for', ag.id, '— using procedural avatar');
+        return [ag.id, null]; // null → procedural fallback in buildScene
+      });
+  });
+
+  var fbxPromises = Object.entries(FBX_FILES).map(function(entry){
+    var name=entry[0], file=entry[1];
+    return loadFBX(BASE+file)
+      .then(function(o){
+        tick();
+        var r = o.animations && o.animations[0];
+        return [name, r ? stripMixamo(r) : null];
+      })
+      .catch(function(e){
+        tick();
+        console.warn('[DuCornHQ] FBX not found:', file, '— animation will be skipped');
+        return [name, null];
+      });
+  });
+
+  return Promise.all([Promise.all(glbPromises), Promise.all(fbxPromises)])
+    .then(function(results){
+      return { scenes:Object.fromEntries(results[0]), clips:Object.fromEntries(results[1]) };
+    });
+}
+
+/* ══════════════════════════════════════════════════════════
+   SECTION 3 — THREE.JS SCENE
+══════════════════════════════════════════════════════════ */
+function addPlant(scene, x, z, s){
+  s = s||1;
+  var pot = new THREE.Mesh(new THREE.CylinderGeometry(.22*s,.15*s,.32*s,10), new THREE.MeshToonMaterial({color:0x7a3a1e}));
+  pot.position.set(x,.16*s,z); pot.castShadow=true; scene.add(pot);
+  var soil = new THREE.Mesh(new THREE.CylinderGeometry(.2*s,.2*s,.04*s,10), new THREE.MeshToonMaterial({color:0x2a1a0a}));
+  soil.position.set(x,.31*s,z); scene.add(soil);
+  var trunk = new THREE.Mesh(new THREE.CylinderGeometry(.055*s,.07*s,.55*s,8), new THREE.MeshToonMaterial({color:0x5c3317}));
+  trunk.position.set(x,.62*s,z); trunk.castShadow=true; scene.add(trunk);
+  [[.5,.9,0x1a5c2a],[.38,.65,0x2d7a3a],[.26,.48,0x3a9e4a]].forEach(function(v,i){
+    var lv = new THREE.Mesh(new THREE.ConeGeometry(v[0]*s,v[1]*s,8), new THREE.MeshToonMaterial({color:v[2],emissive:0x0a1e0e,emissiveIntensity:.2}));
+    lv.position.set(x,(.92+i*.38)*s,z); lv.castShadow=true; scene.add(lv);
+  });
+}
+
+function addKitchen(scene, cx, cz){
+  var cM=new THREE.MeshToonMaterial({color:0x1a1020}), tM=new THREE.MeshToonMaterial({color:0x28203a});
+  var cA=new THREE.Mesh(new THREE.BoxGeometry(3.2,.9,.85),cM); cA.position.set(cx,.45,cz); cA.castShadow=true; cA.receiveShadow=true; scene.add(cA);
+  var cAT=new THREE.Mesh(new THREE.BoxGeometry(3.22,.07,.87),tM); cAT.position.set(cx,.915,cz); scene.add(cAT);
+  var cB=new THREE.Mesh(new THREE.BoxGeometry(.85,.9,2.2),cM); cB.position.set(cx-1.175,.45,cz+.675); cB.castShadow=true; cB.receiveShadow=true; scene.add(cB);
+  var cBT=new THREE.Mesh(new THREE.BoxGeometry(.87,.07,2.22),tM); cBT.position.set(cx-1.175,.915,cz+.675); scene.add(cBT);
+  // Sink — stainless
+  var sM=new THREE.MeshToonMaterial({color:0xa0a0b0});
+  var bowl=new THREE.Mesh(new THREE.BoxGeometry(.5,.12,.38),sM); bowl.position.set(cx+.8,.97,cz); scene.add(bowl);
+  var tapB=new THREE.Mesh(new THREE.CylinderGeometry(.025,.025,.22,8),sM); tapB.position.set(cx+.78,1.14,cz-.12); scene.add(tapB);
+  // Coffee machine — dark body, red accent
+  var mM=new THREE.MeshToonMaterial({color:0x1a1010});
+  var mA=new THREE.MeshToonMaterial({color:0x8b1a1a,emissive:0x4a0a0a,emissiveIntensity:.5});
+  var mb2=new THREE.Mesh(new THREE.BoxGeometry(.38,.52,.32),mM); mb2.position.set(cx-.1,1.17,cz); mb2.castShadow=true; scene.add(mb2);
+  var ms2=new THREE.Mesh(new THREE.BoxGeometry(.39,.06,.33),mA); ms2.position.set(cx-.1,1.0,cz); scene.add(ms2);
+  var nz=new THREE.Mesh(new THREE.CylinderGeometry(.02,.015,.1,8),mM); nz.position.set(cx-.1,1.02,cz+.16); nz.rotation.x=Math.PI/2; scene.add(nz);
+  var tr=new THREE.Mesh(new THREE.BoxGeometry(.28,.03,.22),new THREE.MeshToonMaterial({color:0x333345})); tr.position.set(cx-.1,.96,cz+.06); scene.add(tr);
+  var cu=new THREE.Mesh(new THREE.CylinderGeometry(.04,.032,.08,10),new THREE.MeshToonMaterial({color:0xf0f0ff})); cu.position.set(cx-.08,.995,cz+.06); scene.add(cu);
+  var ml=new THREE.PointLight(0xff3333,.3,1.5); ml.position.set(cx-.1,1.0,cz+.18); scene.add(ml);
+  // Shelf + books
+  var sh=new THREE.Mesh(new THREE.BoxGeometry(3.0,.06,.4),new THREE.MeshToonMaterial({color:0x1e1830})); sh.position.set(cx,2.1,cz-.22); scene.add(sh);
+  [0x8b1a1a,0x1a4a8b,0x1a6b3a,0x6b5a1a].forEach(function(col,i){
+    var bk=new THREE.Mesh(new THREE.BoxGeometry(.09,.28,.32),new THREE.MeshToonMaterial({color:col})); bk.position.set(cx-1.1+i*.15,2.27,cz-.22); scene.add(bk);
+  });
+  var spP=new THREE.Mesh(new THREE.CylinderGeometry(.07,.055,.1,8),new THREE.MeshToonMaterial({color:0x7a3a1e})); spP.position.set(cx+.9,2.18,cz-.22); scene.add(spP);
+  var spL=new THREE.Mesh(new THREE.SphereGeometry(.1,8,6),new THREE.MeshToonMaterial({color:0x2d7a3a,emissive:0x0a2010,emissiveIntensity:.3})); spL.position.set(cx+.9,2.32,cz-.22); scene.add(spL);
+  // Bar stools — dark fabric, brushed metal
+  var stM=new THREE.MeshToonMaterial({color:0x1f1830}), lgM=new THREE.MeshToonMaterial({color:0x6b6b7a});
+  [-.9,0,.9].forEach(function(sx){
+    var st=new THREE.Mesh(new THREE.CylinderGeometry(.22,.2,.06,12),stM); st.position.set(cx+sx,.82,cz+1.1); scene.add(st);
+    var po=new THREE.Mesh(new THREE.CylinderGeometry(.025,.025,.78,8),lgM); po.position.set(cx+sx,.42,cz+1.1); scene.add(po);
+    var fo=new THREE.Mesh(new THREE.CylinderGeometry(.16,.16,.03,12),lgM); fo.position.set(cx+sx,.04,cz+1.1); scene.add(fo);
+    var rl=new THREE.Mesh(new THREE.TorusGeometry(.12,.012,6,16),lgM); rl.position.set(cx+sx,.35,cz+1.1); rl.rotation.x=Math.PI/2; scene.add(rl);
+  });
+  var rug=new THREE.Mesh(new THREE.PlaneGeometry(3.4,1.6),new THREE.MeshToonMaterial({color:0x1a1038,transparent:true,opacity:.7}));
+  rug.rotation.x=-Math.PI/2; rug.position.set(cx,.008,cz+1.0); scene.add(rug);
+  // Water cooler — blue jug
+  var wcB=new THREE.Mesh(new THREE.BoxGeometry(.32,.82,.32),new THREE.MeshToonMaterial({color:0x1a1a2c})); wcB.position.set(cx-1.52,.41,cz-.5); scene.add(wcB);
+  var wcJ=new THREE.Mesh(new THREE.CylinderGeometry(.13,.12,.32,12),new THREE.MeshToonMaterial({color:0x99ccff,transparent:true,opacity:.55,emissive:0x2244aa,emissiveIntensity:.3})); wcJ.position.set(cx-1.52,.98,cz-.5); scene.add(wcJ);
+  var wL2=new THREE.PointLight(0x6699ff,.25,1.2); wL2.position.set(cx-1.52,.95,cz-.5); scene.add(wL2);
+  var kL=new THREE.PointLight(0xfff5e0,1.4,7); kL.position.set(cx,3.0,cz); scene.add(kL);
+}
+
+function buildWallDisplay(scene){
+  var bg2=new THREE.Mesh(new THREE.BoxGeometry(11.0,4.2,.14),new THREE.MeshToonMaterial({color:0x05050f})); bg2.position.set(-1,5.0,-14.86); scene.add(bg2);
+  var scr=new THREE.Mesh(new THREE.BoxGeometry(10.6,3.8,.02),new THREE.MeshToonMaterial({color:0x07072a,emissive:0x12124a,emissiveIntensity:.7})); scr.position.set(-1,5.0,-14.79); scene.add(scr);
+  var hdr=new THREE.Mesh(new THREE.BoxGeometry(10.6,.48,.01),new THREE.MeshToonMaterial({color:0x1a1060,emissive:0x0d0840,emissiveIntensity:.8})); hdr.position.set(-1,6.71,-14.78); scene.add(hdr);
+  var liveDot=new THREE.Mesh(new THREE.SphereGeometry(.1,10,8),new THREE.MeshToonMaterial({color:0x22ee44,emissive:0x11aa22,emissiveIntensity:1})); liveDot.position.set(4.0,6.72,-14.72); scene.add(liveDot);
+  AGENTS.forEach(function(ag,i){
+    var c=new THREE.Color(ag.color);
+    var dot=new THREE.Mesh(new THREE.SphereGeometry(.14,10,8),new THREE.MeshToonMaterial({color:c,emissive:c,emissiveIntensity:ag.status==='ACTIVE'?.9:.2}));
+    dot.position.set(-4.4+i*1.05,4.38,-14.75); scene.add(dot);
+  });
+  var barColors=[0x534AB7,0x1D9E75,0xEF9F27,0x378ADD,0xD4537E,0x63991F,0xD85A30];
+  var barMeshes=barColors.map(function(col,i){
+    var bar=new THREE.Mesh(new THREE.BoxGeometry(.65,1.6,.02),new THREE.MeshToonMaterial({color:col,emissive:new THREE.Color(col),emissiveIntensity:.6}));
+    bar.position.set(-3.6+i*1.18,3.55,-14.76);
+    bar.userData.baseY=3.55; bar.userData.maxH=1.6; scene.add(bar); return bar;
+  });
+  for(var gi=0;gi<4;gi++){
+    var gl=new THREE.Mesh(new THREE.BoxGeometry(10.5,.015,.01),new THREE.MeshToonMaterial({color:0x1a1a5e,transparent:true,opacity:.5}));
+    gl.position.set(-1,2.75+gi*.42,-14.77); scene.add(gl);
+  }
+  var dL=new THREE.PointLight(0x4444cc,1.4,14); dL.position.set(-1,5.0,-12.5); scene.add(dL);
+  return {barMeshes:barMeshes, liveDot:liveDot};
+}
+
+function buildScene(el, assets, zoomFRef, onAgentClick){
+  var w=el.clientWidth, h=el.clientHeight;
+  var renderer=new THREE.WebGLRenderer({antialias:true});
+  renderer.setSize(w,h); renderer.setPixelRatio(Math.min(window.devicePixelRatio,2));
+  renderer.shadowMap.enabled=true; renderer.shadowMap.type=THREE.PCFSoftShadowMap;
+  el.appendChild(renderer.domElement);
+
+  var scene=new THREE.Scene();
+  scene.background=new THREE.Color(0x09091a);
+  scene.fog=new THREE.Fog(0x09091a,30,60);
+
+  var F=zoomFRef.current, asp=w/h;
+  var cam=new THREE.OrthographicCamera(-F*asp,F*asp,F,-F,.1,180);
+  cam.position.set(16,13,16); cam.lookAt(0,.5,0);
+
+  scene.add(new THREE.AmbientLight(0x5555bb,18));
+  var key=new THREE.DirectionalLight(0xffffff,3.5); key.position.set(10,20,10); key.castShadow=true;
+  key.shadow.mapSize.set(2048,2048); key.shadow.camera.left=-24; key.shadow.camera.right=24; key.shadow.camera.top=24; key.shadow.camera.bottom=-24; key.shadow.bias=-.001; scene.add(key);
+  var ff=new THREE.DirectionalLight(0x8899ff,2.8); ff.position.set(14,8,14); scene.add(ff);
+  var rm=new THREE.DirectionalLight(0x334488,1.5); rm.position.set(-8,5,-8); scene.add(rm);
+
+  var floor=new THREE.Mesh(new THREE.PlaneGeometry(36,36),new THREE.MeshToonMaterial({color:0x0b0b20}));
+  floor.rotation.x=-Math.PI/2; floor.receiveShadow=true; scene.add(floor);
+  var gA=new THREE.GridHelper(36,18,0x22204a,0x16163a); gA.position.y=.005; scene.add(gA);
+  var gB=new THREE.GridHelper(36,36,0x111128,0x0e0e22); gB.position.y=.004; scene.add(gB);
+
+  var wm=new THREE.MeshToonMaterial({color:0x0d0d22});
+  var wB2=new THREE.Mesh(new THREE.BoxGeometry(34,8,.18),wm); wB2.position.set(-1,4,-17); scene.add(wB2);
+  var wL3=new THREE.Mesh(new THREE.BoxGeometry(.18,8,34),wm); wL3.position.set(-17,4,-1); scene.add(wL3);
+  for(var yi=1;yi<=3;yi++){
+    var sh2=new THREE.Mesh(new THREE.BoxGeometry(33,.045,.05),new THREE.MeshToonMaterial({color:0x2a2060,emissive:0x2a2060,emissiveIntensity:1})); sh2.position.set(-1.5,yi*2,-16.9); scene.add(sh2);
+    var sv=new THREE.Mesh(new THREE.BoxGeometry(.05,8,.045),new THREE.MeshToonMaterial({color:0x2a2060,emissive:0x2a2060,emissiveIntensity:1})); sv.position.set(-16.9,4,yi*2-4); scene.add(sv);
+  }
+  var ceil=new THREE.Mesh(new THREE.PlaneGeometry(34,34),new THREE.MeshToonMaterial({color:0x080818})); ceil.rotation.x=Math.PI/2; ceil.position.y=7; scene.add(ceil);
+  [[-5,5],[0,5],[5,5],[-5,-4],[0,-4],[5,-4]].forEach(function(p){
+    var panel=new THREE.Mesh(new THREE.BoxGeometry(3,.06,.65),new THREE.MeshToonMaterial({color:0xeeeeff,emissive:0xaaaaff,emissiveIntensity:1})); panel.position.set(p[0],6.94,p[1]); scene.add(panel);
+    var pl=new THREE.PointLight(0xbbbbff,1.5,11); pl.position.set(p[0],6.2,p[1]); scene.add(pl);
+  });
+
+  var wd=buildWallDisplay(scene);
+  addPlant(scene,-12,-12,1.1); addPlant(scene,-12,8,1.0); addPlant(scene,8,-12,1.0);
+  addKitchen(scene,8.5,8.0);
+
+  var raycaster=new THREE.Raycaster();
+  var meshAgentMap=new Map();
+  function measureH(obj){ var b=new THREE.Box3().setFromObject(obj); return b.max.y-b.min.y; }
+
+  var units=[], mixers=[];
+  AGENTS.forEach(function(agent,i){
+    var col=i%3, row=Math.floor(i/3);
+    var bx=(col-1)*5.0, bz=(row-1)*4.6;
+    var group=new THREE.Group(); group.position.set(bx,0,bz); group.rotation.y=DESK_ROT; group.userData.agentId=agent.id;
+    // Desk
+    var dM=new THREE.MeshToonMaterial({color:0x16142a});
+    var desk=new THREE.Mesh(new THREE.BoxGeometry(2.3,.1,1.1),dM); desk.position.set(0,.57,0); desk.castShadow=true; desk.receiveShadow=true; desk.userData.agentId=agent.id; meshAgentMap.set(desk.uuid,agent.id); group.add(desk);
+    var ec=new THREE.Color(agent.color);
+    var eM=new THREE.MeshToonMaterial({color:ec,emissive:ec,emissiveIntensity:.55});
+    var edge=new THREE.Mesh(new THREE.BoxGeometry(2.34,.018,.018),eM); edge.position.set(0,.628,-.56); edge.userData.agentId=agent.id; meshAgentMap.set(edge.uuid,agent.id); group.add(edge);
+    var lM=new THREE.MeshToonMaterial({color:0x0c0c20});
+    [[-0.93,-.42],[.93,-.42],[-.93,.42],[.93,.42]].forEach(function(v){ var leg=new THREE.Mesh(new THREE.BoxGeometry(.07,.55,.07),lM); leg.position.set(v[0],.28,v[1]); group.add(leg); });
+    // Chair — dark fabric seat, metal post
+    var cs=new THREE.Mesh(new THREE.CylinderGeometry(.28,.26,.07,12),new THREE.MeshToonMaterial({color:0x1f1830})); cs.position.set(0,.52,-.76); group.add(cs);
+    var cbk=new THREE.Mesh(new THREE.BoxGeometry(.52,.4,.06),new THREE.MeshToonMaterial({color:0x1f1830})); cbk.position.set(0,.82,-1.04); group.add(cbk);
+    var cpst=new THREE.Mesh(new THREE.CylinderGeometry(.025,.025,.5,8),new THREE.MeshToonMaterial({color:0x6b6b7a})); cpst.position.set(0,.27,-.76); group.add(cpst);
+    // Monitor
+    var isActive=agent.status==='ACTIVE', mc=new THREE.Color(agent.color);
+    var mf=new THREE.Mesh(new THREE.BoxGeometry(1.0,.68,.06),new THREE.MeshToonMaterial({color:0x0d0d1e})); mf.position.set(0,1.08,.45); mf.castShadow=true; mf.userData.agentId=agent.id; meshAgentMap.set(mf.uuid,agent.id); group.add(mf);
+    var sMat=new THREE.MeshToonMaterial({color:isActive?mc.clone().multiplyScalar(.2):new THREE.Color(0x060610),emissive:isActive?mc:new THREE.Color(0x050510),emissiveIntensity:isActive?.65:.08});
+    var ms3=new THREE.Mesh(new THREE.BoxGeometry(.88,.56,.01),sMat); ms3.position.set(0,1.08,.478); ms3.userData.agentId=agent.id; meshAgentMap.set(ms3.uuid,agent.id); group.add(ms3);
+    var pole=new THREE.Mesh(new THREE.CylinderGeometry(.03,.03,.22,8),new THREE.MeshToonMaterial({color:0x0a0a1c})); pole.position.set(0,.76,.45); group.add(pole);
+    if(isActive){ var glow=new THREE.PointLight(mc,.8,3.5); glow.position.set(0,1.1,.65); group.add(glow); }
+    // Desk items — brown ceramic cup, dark coffee, tinted notebook
+    var cup=new THREE.Mesh(new THREE.CylinderGeometry(.055,.045,.11,10),new THREE.MeshToonMaterial({color:0x4a2e14})); cup.position.set(.55,.675,-.1); group.add(cup);
+    var liq=new THREE.Mesh(new THREE.CylinderGeometry(.048,.048,.01,10),new THREE.MeshToonMaterial({color:0x1a0c06,emissive:0x100804,emissiveIntensity:.3})); liq.position.set(.55,.73,-.1); group.add(liq);
+    var nb=new THREE.Mesh(new THREE.BoxGeometry(.28,.015,.22),new THREE.MeshToonMaterial({color:new THREE.Color(agent.color).multiplyScalar(.18)})); nb.position.set(-.5,.633,.05); group.add(nb);
+    // Name badge
+    var bdgM=new THREE.MeshToonMaterial({color:ec,emissive:ec,emissiveIntensity:.4,transparent:true,opacity:.8});
+    var badge=new THREE.Mesh(new THREE.BoxGeometry(.95,.18,.02),bdgM); badge.position.set(0,2.65,0); badge.userData.agentId=agent.id; meshAgentMap.set(badge.uuid,agent.id); group.add(badge);
+    // Avatar
+    var src=assets.scenes[agent.id];
+    if(src){
+      var av=THREE.SkeletonUtils.clone(src);
+      av.traverse(function(o){ if(o.isMesh||o.isSkinnedMesh){ o.castShadow=true; o.receiveShadow=true; o.userData.agentId=agent.id; meshAgentMap.set(o.uuid,agent.id); } });
+      var natH=measureH(av); av.scale.setScalar(natH>.01?1.5/natH:1);
+      av.position.set(0,0,-.65); av.rotation.y=AVATAR_FACE_ROT; group.add(av);
+      var mixer=new THREE.AnimationMixer(av);
+      var cn=isActive?'typing':'idle';
+      if(assets.clips[cn]) mixer.clipAction(assets.clips[cn]).play();
+      mixers.push({mixer:mixer,agent:agent,currentClip:cn});
+    } else {
+      var fbM=new THREE.MeshToonMaterial({color:new THREE.Color(agent.color).multiplyScalar(.5)});
+      var fb=new THREE.Mesh(new THREE.CylinderGeometry(.19,.19,.72,10),fbM); fb.position.set(0,1,-.5); fb.userData.agentId=agent.id; meshAgentMap.set(fb.uuid,agent.id); group.add(fb);
+      var fhd=new THREE.Mesh(new THREE.SphereGeometry(.19,12,8),new THREE.MeshToonMaterial({color:new THREE.Color(agent.color)})); fhd.position.set(0,1.58,-.5); fhd.userData.agentId=agent.id; meshAgentMap.set(fhd.uuid,agent.id); group.add(fhd);
+      mixers.push({mixer:null,agent:agent,currentClip:'idle'});
+    }
+    scene.add(group);
+    units.push({group:group,agent:agent,homeX:bx,homeZ:bz});
+  });
+
+  function onCanvasClick(e){
+    var rect=renderer.domElement.getBoundingClientRect();
+    var mouse=new THREE.Vector2(((e.clientX-rect.left)/rect.width)*2-1,-((e.clientY-rect.top)/rect.height)*2+1);
+    raycaster.setFromCamera(mouse,cam);
+    var hits=raycaster.intersectObjects(scene.children,true);
+    for(var i=0;i<hits.length;i++){
+      var id=hits[i].object.userData.agentId||meshAgentMap.get(hits[i].object.uuid);
+      if(id){ onAgentClick(id); return; }
+    }
+    onAgentClick(null);
+  }
+  renderer.domElement.addEventListener('click',onCanvasClick);
+  return {renderer:renderer,scene:scene,cam:cam,units:units,mixers:mixers,clips:assets.clips,F:F,aspect:asp,extras:{},barMeshes:wd.barMeshes,liveDot:wd.liveDot,cleanup:function(){ renderer.domElement.removeEventListener('click',onCanvasClick); }};
+}
+
+function switchClip(entry,name,clips,fade){
+  fade=fade||.5;
+  if(!entry.mixer||!clips[name]||entry.currentClip===name) return;
+  var next=entry.mixer.clipAction(clips[name]);
+  entry.mixer._actions.forEach(function(a){ if(a!==next&&a.isRunning()) a.fadeOut(fade); });
+  next.reset().setEffectiveWeight(1).fadeIn(fade).play();
+  entry.currentClip=name;
+}
+
+/* ══════════════════════════════════════════════════════════════════════
+   API ROUTING — chat messages and task assignments
+   Falls back to Claude API when Paperclip is disabled or agent not mapped
+══════════════════════════════════════════════════════════════════════ */
+
+// Send a chat message to an agent
+async function callAgent(agent, messages, systemPrompt){
+  if(PAPERCLIP.enabled){
+    var agentRef = PAPERCLIP.useAgentNames ? agent.id : (PAPERCLIP.agentMap[agent.id] || agent.id);
+    try {
+      var r = await fetch(PAPERCLIP.endpoint+'/chat',{
+        method:'POST',
+        headers:{'Content-Type':'application/json','Authorization':'Bearer '+PAPERCLIP.apiKey},
+        body:JSON.stringify({ agent_id:agentRef, messages:messages, context: systemPrompt }),
+      });
+      if(!r.ok) throw new Error('Paperclip HTTP '+r.status);
+      var d = await r.json();
+      return d.content || d.response || d.message || d.text || '[No Paperclip response]';
+    } catch(e){
+      console.warn('[DuCornHQ] Paperclip chat failed, falling back to Claude:', e.message);
+    }
+  }
+
+  // Claude API — routed through Worker proxy (no API key in browser)
+  var maxAttempts = 4;
+  var delayMs     = 1200;
+
+  for(var attempt = 1; attempt <= maxAttempts; attempt++){
+    try {
+      var res = await fetch(WORKER_URL+'/api/claude',{
+        method:'POST',
+        headers: getHeaders(),
+        body:JSON.stringify({
+          model:      'claude-sonnet-4-20250514',
+          max_tokens: 1000,
+          system:     systemPrompt,
+          messages:   messages,
+        }),
+      });
+
+      if(res.status === 401) return '⚠ Board token invalid or expired. Refresh the page and re-enter your token.';
+
+      if(res.status === 529){
+        if(attempt < maxAttempts){ await new Promise(function(r){ setTimeout(r, delayMs); }); delayMs *= 2; continue; }
+        return '⚠ Anthropic API is temporarily busy. Please wait 10 seconds and try again.';
+      }
+      if(res.status === 429){
+        if(attempt < maxAttempts){ await new Promise(function(r){ setTimeout(r, 3000); }); continue; }
+        return '⚠ Rate limit reached. Please wait a moment and try again.';
+      }
+      if(!res.ok){
+        var errBody = await res.json().catch(function(){ return {}; });
+        return '⚠ API error ('+res.status+'): '+((errBody.error&&errBody.error.message)||'unknown');
+      }
+      var d2 = await res.json();
+      return (d2.content&&d2.content[0]&&d2.content[0].text) || '[No response]';
+
+    } catch(fetchErr){
+      if(attempt < maxAttempts){ await new Promise(function(r){ setTimeout(r, delayMs); }); delayMs *= 2; continue; }
+      return '⚠ Connection error: '+fetchErr.message;
+    }
+  }
+}
+
+// Assign a structured task to an agent
+async function assignTask(agent, taskTitle, taskBody, dueDate, assignedBy){
+  var payload = {
+    agent_id:    PAPERCLIP.useAgentNames ? agent.id : (PAPERCLIP.agentMap[agent.id]||agent.id),
+    agent_name:  agent.id,
+    agent_role:  agent.role,
+    task_title:  taskTitle,
+    task_body:   taskBody,
+    due_date:    dueDate || null,
+    assigned_by: assignedBy || 'Board',
+    timestamp:   new Date().toISOString(),
+  };
+
+  if(PAPERCLIP.enabled){
+    try {
+      var r = await fetch(PAPERCLIP.endpoint+'/tasks',{
+        method:'POST',
+        headers:{'Content-Type':'application/json','Authorization':'Bearer '+PAPERCLIP.apiKey},
+        body:JSON.stringify(payload),
+      });
+      if(!r.ok) throw new Error('Paperclip HTTP '+r.status);
+      var d = await r.json();
+      return { ok:true, source:'paperclip', taskId: d.task_id||d.id||null };
+    } catch(e){
+      console.warn('[DuCornHQ] Paperclip task assignment failed, logging locally:', e.message);
+    }
+  }
+
+  // Fallback — confirm via Claude and log to console
+  var confirmation = await callAgent(
+    agent,
+    [{role:'user',content:'Task assigned to you: "'+taskTitle+'". Details: '+taskBody+(dueDate?' Due: '+dueDate:'')+'. Please acknowledge and outline your initial approach in 2-3 sentences.'}],
+    SYS(agent)
+  );
+  console.log('[DuCornHQ] Task logged (Paperclip not connected):', payload);
+  return { ok:true, source:'claude', confirmation:confirmation };
+}
+
+/* ══════════════════════════════════════════════════════════
+   SECTION 4 — REACT UI (pure React.createElement — no Babel/JSX)
+══════════════════════════════════════════════════════════ */
+var h = React.createElement;
+var useState=React.useState, useEffect=React.useEffect, useRef=React.useRef, useCallback=React.useCallback;
+
+function App(){
+  var s1=useState(null),          assets=s1[0],      setAssets=s1[1];
+  var s2=useState(0),             pct=s2[0],         setPct=s2[1];
+  var s3=useState(null),          err=s3[0],         setErr=s3[1];
+  var s4=useState('floor'),       tab=s4[0],         setTab=s4[1];
+  var s5=useState('office'),      mode=s5[0],        setMode=s5[1];
+  var s6=useState('agent'),       chatMode=s6[0],    setChatMode=s6[1];
+  var s7=useState('ARIA'),        agentId=s7[0],     setAgentId=s7[1];
+  var s8=useState({}),            convos=s8[0],      setConvos=s8[1];
+  var s9=useState(''),            input=s9[0],       setInput=s9[1];
+  var s10=useState(false),        busy=s10[0],       setBusy=s10[1];
+  var s11=useState(false),        musicOn=s11[0],    setMusicOn=s11[1];
+  var s12=useState(0),            feedIdx=s12[0],    setFeedIdx=s12[1];
+  var s13=useState([]),           rtMsgs=s13[0],     setRtMsgs=s13[1];
+  var s14=useState({}),           statusMsgs=s14[0], setStatusMsgs=s14[1];
+  var s15=useState(false),        statusBusy=s15[0], setStatusBusy=s15[1];
+  var s16=useState(null),         clickedAgent=s16[0],setClickedAgent=s16[1];
+  var s17=useState(null),         agentStatus=s17[0],setAgentStatus=s17[1];
+  var s18=useState(false),        statusFetch=s18[0],setStatusFetch=s18[1];
+  // Huddle — selected agents for group chat
+  var s19=useState(['ARIA','ATLAS','NOVA']), huddleAgents=s19[0], setHuddleAgents=s19[1];
+  var s20=useState(false),        huddleActive=s20[0],setHuddleActive=s20[1];
+  // Chat sub-mode for agent panel: 'message' | 'task'
+  var s21=useState('message'),    chatSub=s21[0],    setChatSub=s21[1];
+  var s22=useState(''),           taskTitle=s22[0],  setTaskTitle=s22[1];
+  var s23=useState(''),           taskDue=s23[0],    setTaskDue=s23[1];
+  var s24=useState(null),         taskResult=s24[0], setTaskResult=s24[1];
+  var s25=useState('ALL'),        docsAgent=s25[0],  setDocsAgent=s25[1];
+  var s26=useState({}),           driveFiles=s26[0], setDriveFiles=s26[1];
+  var s27=useState({}),           driveLoading=s27[0],setDriveLoading=s27[1];
+
+  var mountRef=useRef(null), sdRef=useRef(null), audioRef=useRef(null);
+  var frameRef=useRef(null), bottomRef=useRef(null), zoomFRef=useRef(ZOOM_DEFAULT);
+
+  // Load assets
+  useEffect(function(){
+    loadAssets(function(p){ setPct(p); })
+      .then(function(a){ setAssets(a); })
+      .catch(function(e){ setErr(e.message||'Load failed'); });
+  },[]);
+
+  // Activity feed ticker
+  useEffect(function(){
+    var t=setInterval(function(){ setFeedIdx(function(i){ return (i+1)%ACTIVITY.length; }); },6000);
+    return function(){ clearInterval(t); };
+  },[]);
+
+  // Scroll chat to bottom
+  useEffect(function(){
+    if(bottomRef.current) bottomRef.current.scrollIntoView({behavior:'smooth'});
+  },[convos,rtMsgs]);
+
+  // Fetch live status when agent overlay opens
+  useEffect(function(){
+    if(!clickedAgent) return;
+    setAgentStatus(null); setStatusFetch(true);
+    var ag=AGENTS.find(function(a){ return a.id===clickedAgent; });
+    callAgent(ag,[{role:'user',content:'In one sentence, what are you actively working on right now?'}],SYS(ag))
+      .then(function(r){ setAgentStatus(r); })
+      .catch(function(){ setAgentStatus('Could not reach agent.'); })
+      .finally(function(){ setStatusFetch(false); });
+  },[clickedAgent]);
+
+  // Build Three.js scene
+  useEffect(function(){
+    if(!assets||tab!=='floor'||!mountRef.current) return;
+    var el=mountRef.current;
+    var sd=buildScene(el,assets,zoomFRef,function(id){
+      if(id){ setClickedAgent(id); setAgentId(id); }
+      else setClickedAgent(null);
+    });
+    sdRef.current=sd;
+    var clock=new THREE.Clock();
+    function animate(){
+      frameRef.current=requestAnimationFrame(animate);
+      var dt=clock.getDelta(), t2=clock.getElapsedTime();
+      sd.mixers.forEach(function(m){ if(m.mixer) m.mixer.update(dt); });
+      if(sd.barMeshes) sd.barMeshes.forEach(function(bar,i){
+        var hv=.4+.7*Math.abs(Math.sin(t2*.4+i*.9));
+        bar.scale.y=hv; bar.position.y=bar.userData.baseY-(bar.userData.maxH*(1-hv))/2;
+      });
+      if(sd.liveDot) sd.liveDot.material.emissiveIntensity=.6+.4*Math.sin(t2*3);
+      if(sd.extras.holoCyl){ sd.extras.holoCyl.rotation.y+=dt*.65; sd.extras.holoCyl.material.opacity=.3+Math.sin(t2*1.4)*.1; }
+      var F2=zoomFRef.current, asp2=el.clientWidth/el.clientHeight;
+      sd.cam.left=-F2*asp2; sd.cam.right=F2*asp2; sd.cam.top=F2; sd.cam.bottom=-F2; sd.cam.updateProjectionMatrix();
+      sd.renderer.render(sd.scene,sd.cam);
+    }
+    animate();
+    function onResize(){ sd.renderer.setSize(el.clientWidth,el.clientHeight); }
+    window.addEventListener('resize',onResize);
+    return function(){
+      cancelAnimationFrame(frameRef.current); window.removeEventListener('resize',onResize);
+      if(sd.cleanup) sd.cleanup(); sd.renderer.dispose();
+      if(el.contains(sd.renderer.domElement)) el.removeChild(sd.renderer.domElement);
+      sdRef.current=null;
+    };
+  },[assets,tab]);
+
+  // Office/scrum mode transitions
+  useEffect(function(){
+    var sd=sdRef.current; if(!sd) return;
+    var units=sd.units, scene=sd.scene, extras=sd.extras, mixers=sd.mixers, clips=sd.clips;
+    if(mode==='scrum'){
+      if(!extras.confTable){
+        var t3=new THREE.Mesh(new THREE.CylinderGeometry(2.6,2.6,.1,40),new THREE.MeshToonMaterial({color:0x131328,emissive:0x0b0b22,emissiveIntensity:.55})); t3.position.set(0,.5,0); scene.add(t3); extras.confTable=t3;
+        var rng=new THREE.Mesh(new THREE.TorusGeometry(2.7,.055,8,50),new THREE.MeshToonMaterial({color:0xEF9F27,emissive:0xBA7517,emissiveIntensity:1})); rng.position.set(0,.57,0); rng.rotation.x=Math.PI/2; scene.add(rng); extras.ring=rng;
+        var holo=new THREE.Mesh(new THREE.CylinderGeometry(.26,.26,2.4,20,1,true),new THREE.MeshToonMaterial({color:0x4455ff,emissive:0x2233dd,emissiveIntensity:1,transparent:true,opacity:.38,side:THREE.DoubleSide})); holo.position.set(0,1.2,0); scene.add(holo); extras.holoCyl=holo;
+        var hl2=new THREE.PointLight(0x4444ff,1.2,8); hl2.position.set(0,1.8,0); scene.add(hl2); extras.holoLight=hl2;
+      }
+      ['confTable','ring','holoCyl','holoLight'].forEach(function(k){ if(extras[k]) extras[k].visible=true; });
+      units.forEach(function(u,i){ var a=(i/9)*Math.PI*2-Math.PI/2; u.group.position.set(Math.cos(a)*3.8,0,Math.sin(a)*3); u.group.rotation.y=-a+Math.PI; });
+      mixers.forEach(function(m){ switchClip(m,'talking',clips); });
+    } else {
+      ['confTable','ring','holoCyl','holoLight'].forEach(function(k){ if(extras[k]) extras[k].visible=false; });
+      units.forEach(function(u){ u.group.position.set(u.homeX,0,u.homeZ); u.group.rotation.y=DESK_ROT; });
+      mixers.forEach(function(m){ switchClip(m,m.agent.status==='ACTIVE'?'typing':'idle',clips); });
+    }
+  },[mode]);
+
+  // Scroll-wheel zoom
+  useEffect(function(){
+    var el=mountRef.current; if(!el) return;
+    function onWheel(e){
+      e.preventDefault();
+      zoomFRef.current=Math.max(ZOOM_MIN,Math.min(ZOOM_MAX,zoomFRef.current+(e.deltaY>0?.8:-.8)));
+    }
+    el.addEventListener('wheel',onWheel,{passive:false});
+    return function(){ el.removeEventListener('wheel',onWheel); };
+  },[assets,tab]);
+
+  // Use a ref to track which agents have been fetched — avoids stale closure on driveFiles
+  var fetchedRef = useRef({});
+
+  // Fetch Drive files when docs tab opens or agent filter changes
+  useEffect(function(){
+    if(tab !== 'docs') return;
+    var agentsToFetch = docsAgent === 'ALL'
+      ? AGENTS.map(function(a){ return a.id; })
+      : [docsAgent];
+
+    agentsToFetch.forEach(function(id){
+      if(fetchedRef.current[id]) return; // already fetched this session
+      fetchedRef.current[id] = true;
+
+      setDriveLoading(function(p){ var n=Object.assign({},p); n[id]=true; return n; });
+
+      fetchDriveFolder(id).then(function(result){
+        console.log('[DuCornHQ] Drive result for '+id+':', result);
+        setDriveFiles(function(p){ var n=Object.assign({},p); n[id]=result; return n; });
+        setDriveLoading(function(p){ var n=Object.assign({},p); n[id]=false; return n; });
+      }).catch(function(err){
+        console.error('[DuCornHQ] Drive fetch error for '+id+':', err);
+        setDriveFiles(function(p){ var n=Object.assign({},p); n[id]={ok:false,error:err.message}; return n; });
+        setDriveLoading(function(p){ var n=Object.assign({},p); n[id]=false; return n; });
+      });
+    });
+  },[tab, docsAgent]);
+
+  // Ambient music
+  function toggleMusic(){
+    if(!audioRef.current){
+      var ctx=new(window.AudioContext||window.webkitAudioContext)();
+      var master=ctx.createGain(); master.gain.value=.07; master.connect(ctx.destination);
+      [130.81,155.56,174.61,196,233.08].forEach(function(f,i){
+        var o=ctx.createOscillator(); o.type=i===0?'sawtooth':'sine'; o.frequency.value=f;
+        var g=ctx.createGain(); g.gain.value=i===0?.2:.12;
+        var lfo=ctx.createOscillator(); lfo.frequency.value=.18+i*.06;
+        var lg=ctx.createGain(); lg.gain.value=.14;
+        lfo.connect(lg); lg.connect(g.gain); lfo.start(); o.connect(g); g.connect(master); o.start();
+      });
+      var nt=ctx.currentTime;
+      setInterval(function(){
+        var buf=ctx.createBuffer(1,Math.floor(ctx.sampleRate*.035),ctx.sampleRate);
+        var d3=buf.getChannelData(0); for(var j=0;j<d3.length;j++) d3[j]=(Math.random()*2-1)*(1-j/d3.length);
+        var s3=ctx.createBufferSource(); s3.buffer=buf;
+        var hg=ctx.createGain(); hg.gain.value=.035; s3.connect(hg); hg.connect(master); s3.start(nt);
+        nt+=.5+(Math.random()>.65?.5:0);
+      },420);
+      audioRef.current={ctx:ctx,master:master}; setMusicOn(true);
+    } else {
+      var cm=audioRef.current; cm.master.gain.setTargetAtTime(musicOn?0:.07,cm.ctx.currentTime,.4); setMusicOn(function(v){ return !v; });
+    }
+  }
+
+  // Agent chat — message mode
+  var sendMsg=useCallback(function(){
+    if(!input.trim()||busy) return;
+    var ag=AGENTS.find(function(a){ return a.id===agentId; });
+    var um={role:'user',content:input.trim()};
+    var hist=convos[agentId]||[], next=hist.concat([um]);
+    setConvos(function(p){ var n=Object.assign({},p); n[agentId]=next; return n; });
+    setInput(''); setBusy(true);
+    callAgent(ag,next,SYS(ag))
+      .then(function(r){ setConvos(function(p){ var n=Object.assign({},p); n[agentId]=next.concat([{role:'assistant',content:r}]); return n; }); })
+      .catch(function(){ setConvos(function(p){ var n=Object.assign({},p); n[agentId]=next.concat([{role:'assistant',content:'Connection error.'}]); return n; }); })
+      .finally(function(){ setBusy(false); });
+  },[input,busy,agentId,convos]);
+
+  // Agent task assignment
+  var sendTask=useCallback(function(){
+    if(!taskTitle.trim()||!input.trim()||busy) return;
+    var ag=AGENTS.find(function(a){ return a.id===agentId; });
+    setBusy(true); setTaskResult(null);
+    assignTask(ag, taskTitle.trim(), input.trim(), taskDue||null, 'Board')
+      .then(function(res){
+        setTaskResult(res);
+        // Also log in conversation thread
+        var taskMsg = '[TASK ASSIGNED]\nTitle: '+taskTitle.trim()+'\nDetails: '+input.trim()+(taskDue?'\nDue: '+taskDue:'')+'\nAssigned by: Board';
+        var agentReply = res.confirmation || (res.source==='paperclip' ? 'Task received in Paperclip (ID: '+(res.taskId||'—')+').' : 'Task acknowledged.');
+        setConvos(function(p){
+          var n=Object.assign({},p);
+          n[agentId]=(n[agentId]||[]).concat([{role:'user',content:taskMsg,isTask:true},{role:'assistant',content:agentReply}]);
+          return n;
+        });
+        setTaskTitle(''); setInput(''); setTaskDue(''); setChatSub('message');
+      })
+      .catch(function(){ setTaskResult({ok:false}); })
+      .finally(function(){ setBusy(false); });
+  },[taskTitle,input,taskDue,busy,agentId]);
+
+  // Huddle — group chat with selected agents
+  var sendHuddle=useCallback(function(){
+    if(!input.trim()||busy||!huddleAgents.length) return;
+    var topic=input.trim(); setInput(''); setBusy(true); setHuddleActive(true);
+    setRtMsgs([{type:'topic',text:topic,agents:huddleAgents.slice()}]);
+    (async function(){
+      for(var i=0;i<huddleAgents.length;i++){
+        var aid=huddleAgents[i];
+        var ag=AGENTS.find(function(a){ return a.id===aid; });
+        if(!ag) continue;
+        var isLast=(i===huddleAgents.length-1);
+        var roleNote = isLast && huddleAgents.length>1
+          ? ' You are last to respond. Synthesise the group discussion into 2-3 clear action items.'
+          : ' Keep your response to 2-3 sentences focused on your area.';
+        try{
+          var r=await callAgent(ag,[{role:'user',content:topic}],SYS(ag)+' Huddle session.'+roleNote);
+          var a2=ag; setRtMsgs(function(p){ return p.concat([{type:'resp',agentId:a2.id,role:a2.role,text:r}]); });
+        }catch(e2){
+          var a3=ag; setRtMsgs(function(p){ return p.concat([{type:'resp',agentId:a3.id,role:a3.role,text:'Could not reach '+a3.id+'.'}]); });
+        }
+      }
+      setBusy(false);
+    })();
+  },[input,busy,huddleAgents]);
+
+  // Toggle huddle agent selection
+  function toggleHuddleAgent(id){
+    setHuddleAgents(function(prev){
+      var idx=prev.indexOf(id);
+      if(idx===-1) return prev.concat([id]);
+      return prev.filter(function(x){ return x!==id; });
+    });
+  }
+
+  function selectAllHuddle(){
+    setHuddleAgents(AGENTS.map(function(a){ return a.id; }));
+  }
+
+  function clearHuddle(){
+    setHuddleAgents([]);
+    setRtMsgs([]);
+    setHuddleActive(false);
+  }
+
+  // Status all
+  var refreshStatus=useCallback(function(){
+    setStatusBusy(true); setStatusMsgs({});
+    (async function(){
+      for(var i=0;i<AGENTS.length;i++){
+        var ag=AGENTS[i];
+        try{
+          var r=await callAgent(ag,[{role:'user',content:'One sentence — what are you working on right now?'}],SYS(ag));
+          var aid=ag.id; setStatusMsgs(function(p){ var n=Object.assign({},p); n[aid]=r; return n; });
+        }catch(e3){ var aid2=ag.id; setStatusMsgs(function(p){ var n=Object.assign({},p); n[aid2]='Offline.'; return n; }); }
+      }
+      setStatusBusy(false);
+    })();
+  },[]);
+
+  var curAg=AGENTS.find(function(a){ return a.id===agentId; });
+  var cad=AGENTS.find(function(a){ return a.id===clickedAgent; });
+  var activeCount=AGENTS.filter(function(a){ return a.status==='ACTIVE'; }).length;
+  var MTD=847, BDG=1200, burn=Math.round(MTD/BDG*100);
+
+  // Style helpers
+  function tbS(id){ return {background:'transparent',border:'none',borderBottom:tab===id?'2px solid #EF9F27':'2px solid transparent',color:tab===id?'#EF9F27':'#888780',padding:'7px 18px',cursor:'pointer',fontSize:11,fontWeight:tab===id?600:400,letterSpacing:'0.04em'}; }
+  function mbS(id){ return {background:mode===id?'#EF9F27':'#0d0d1acc',border:'1px solid '+(mode===id?'#EF9F27':'#2a2a4e'),borderRadius:6,padding:'5px 13px',color:mode===id?'#08080f':'#c2c0b6',cursor:'pointer',fontSize:11,fontWeight:mode===id?600:400}; }
+  function cbS(id){ return {flex:1,background:chatMode===id?'#111120':'transparent',border:'none',borderBottom:chatMode===id?'2px solid #EF9F27':'2px solid transparent',color:chatMode===id?'#EF9F27':'#888780',padding:'7px 2px',cursor:'pointer',fontSize:10,fontWeight:chatMode===id?600:400}; }
+
+  // Loading screen
+  if(!assets&&!err){
+    return h('div',{style:{display:'flex',flexDirection:'column',alignItems:'center',justifyContent:'center',height:'100vh',background:'#08080f',gap:20}},
+      h('div',{style:{display:'flex',alignItems:'center',gap:9}},
+        h('div',{style:{width:8,height:8,borderRadius:'50%',background:'#EF9F27',animation:'pulse 1.2s infinite'}}),
+        h('span',{style:{fontSize:13,fontWeight:700,color:'#EF9F27',letterSpacing:'0.12em'}},'DUCORN INTELLIGENCE HQ')
+      ),
+      h('div',{style:{width:280,background:'#0d0d1a',borderRadius:8,overflow:'hidden',height:4}},
+        h('div',{style:{height:'100%',background:'#534AB7',width:pct+'%',transition:'width .3s ease',borderRadius:8}})
+      ),
+      h('div',{style:{fontSize:11,color:'#534AB7'}},'Loading avatars & animations — '+pct+'%'),
+      h('div',{style:{fontSize:10,color:'#1a1a3e'}},pct<25?'Fetching from GitHub…':pct<70?'Loading agent models…':'Loading animations…')
+    );
+  }
+
+  // Error screen
+  if(err){
+    return h('div',{style:{display:'flex',flexDirection:'column',alignItems:'center',justifyContent:'center',height:'100vh',background:'#08080f',gap:14,padding:40}},
+      h('div',{style:{fontSize:13,color:'#EF9F27',fontWeight:700}},'Asset load error'),
+      h('div',{style:{fontSize:11,color:'#888780',textAlign:'center',maxWidth:420,lineHeight:1.7}},'Could not load files from GitHub. Ensure all GLB/FBX files are publicly accessible.'),
+      h('code',{style:{fontSize:10,color:'#534AB7',marginTop:8}},err)
+    );
+  }
+
+  // Main UI
+  return h('div',{style:{display:'flex',flexDirection:'column',height:'100vh',background:'#08080f',overflow:'hidden'}},
+
+    // Header
+    h('div',{style:{display:'flex',alignItems:'center',gap:10,padding:'7px 18px',background:'#0b0b18',borderBottom:'1px solid #1a1a3e',flexShrink:0}},
+      h('div',{style:{width:7,height:7,borderRadius:'50%',background:'#EF9F27',animation:'pulse 2s infinite',flexShrink:0}}),
+      h('span',{style:{fontSize:12,fontWeight:700,color:'#EF9F27',letterSpacing:'0.12em'}},'DUCORN INTELLIGENCE HQ'),
+      h('span',{style:{fontSize:9,color:'#2a2a5e',marginLeft:2}},'DC-HQ-BUILD-01'),
+      PAPERCLIP.enabled ? h('span',{style:{fontSize:9,background:'#1D9E7522',border:'1px solid #1D9E7566',borderRadius:4,padding:'1px 6px',color:'#1D9E75'}},'Paperclip live') : null,
+      h('div',{style:{flex:1}}),
+      h('div',{style:{display:'flex',gap:14,fontSize:11,color:'#888780'}},
+        h('span',null,'Active ',h('b',{style:{color:'#1D9E75'}},activeCount+'/9')),
+        h('span',null,'MTD ',h('b',{style:{color:'#c2c0b6'}},'$'+MTD),'/',h('b',{style:{color:'#444'}},'$'+BDG)),
+        h('span',{style:{color:burn>80?'#D85A30':burn>60?'#EF9F27':'#1D9E75'}},'Burn '+burn+'%')
+      ),
+      h('button',{onClick:toggleMusic,style:{background:musicOn?'#1D9E7520':'#1a1a2e',border:'1px solid '+(musicOn?'#1D9E75':'#2a2a4e'),borderRadius:6,padding:'3px 10px',color:musicOn?'#1D9E75':'#888780',cursor:'pointer',fontSize:11}},'♫ '+(musicOn?'ON':'OFF'))
+    ),
+
+    // Tab bar
+    h('div',{style:{display:'flex',background:'#0b0b18',borderBottom:'1px solid #1a1a3e',flexShrink:0}},
+      h('button',{style:tbS('floor'),onClick:function(){ setTab('floor'); }},'01  Agent Floor (3D)'),
+      h('button',{style:tbS('docs'), onClick:function(){ setTab('docs');  }},'02  Document Repository')
+    ),
+
+    // Floor tab
+    tab==='floor' ? h('div',{style:{display:'flex',flex:1,overflow:'hidden'}},
+
+      // 3D viewport
+      h('div',{style:{flex:1,position:'relative',overflow:'hidden',minWidth:0}},
+        h('div',{ref:mountRef,style:{width:'100%',height:'100%'}}),
+
+        // Mode buttons
+        h('div',{style:{position:'absolute',top:12,left:12,display:'flex',gap:4}},
+          h('button',{style:mbS('office'),onClick:function(){ setMode('office'); }},'🏢  Office'),
+          h('button',{style:mbS('scrum'), onClick:function(){ setMode('scrum');  }},'⬡  Scrum')
+        ),
+
+        // Zoom buttons
+        h('div',{style:{position:'absolute',top:12,left:'50%',transform:'translateX(-50%)',display:'flex',background:'#0d0d1acc',border:'1px solid #2a2a4e',borderRadius:7,overflow:'hidden'}},
+          h('button',{onClick:function(){ zoomFRef.current=Math.max(ZOOM_MIN,zoomFRef.current-1.2); },style:{background:'transparent',border:'none',padding:'5px 14px',color:'#c2c0b6',cursor:'pointer',fontSize:15,fontWeight:700}},'−'),
+          h('div',{style:{width:1,background:'#2a2a4e'}}),
+          h('button',{onClick:function(){ zoomFRef.current=Math.min(ZOOM_MAX,zoomFRef.current+1.2); },style:{background:'transparent',border:'none',padding:'5px 14px',color:'#c2c0b6',cursor:'pointer',fontSize:15,fontWeight:700}},'+')
+        ),
+
+        // Agent status strips
+        h('div',{style:{position:'absolute',top:12,right:12,display:'flex',flexDirection:'column',gap:3}},
+          AGENTS.map(function(ag){
+            return h('div',{key:ag.id,onClick:function(){ setClickedAgent(ag.id); setAgentId(ag.id); },style:{display:'flex',alignItems:'center',gap:6,background:'#0a0a14cc',border:'1px solid '+(agentId===ag.id?ag.color:'#1a1a3e'),borderRadius:6,padding:'4px 9px',cursor:'pointer',transition:'border-color .15s'}},
+              h('div',{style:{width:5,height:5,borderRadius:'50%',background:ag.status==='ACTIVE'?'#1D9E75':'#222242',flexShrink:0}}),
+              h('span',{style:{fontSize:10,fontWeight:700,color:ag.color,minWidth:32}},ag.id),
+              h('span',{style:{fontSize:9,color:'#888780',whiteSpace:'nowrap'}},ag.role)
+            );
+          })
+        ),
+
+        // Agent info overlay
+        clickedAgent&&cad ? h('div',{style:{position:'absolute',top:12,left:60,background:'#0c0c1eee',border:'1px solid '+cad.color+'66',borderRadius:10,padding:'14px 16px',width:264,animation:'slideIn .2s ease'}},
+          h('button',{onClick:function(){ setClickedAgent(null); },style:{position:'absolute',top:8,right:10,background:'transparent',border:'none',color:'#888780',cursor:'pointer',fontSize:14}},'✕'),
+          h('div',{style:{display:'flex',alignItems:'center',gap:9,marginBottom:10}},
+            h('div',{style:{width:10,height:10,borderRadius:'50%',background:cad.color,flexShrink:0}}),
+            h('div',null,
+              h('div',{style:{fontSize:13,fontWeight:700,color:cad.color}},cad.id),
+              h('div',{style:{fontSize:10,color:'#888780'}},cad.role)
+            ),
+            h('div',{style:{marginLeft:'auto'}},
+              h('span',{style:{fontSize:9,background:cad.status==='ACTIVE'?'#1D9E7522':'#88878022',border:'1px solid '+(cad.status==='ACTIVE'?'#1D9E75':'#888780')+'66',borderRadius:4,padding:'2px 7px',color:cad.status==='ACTIVE'?'#1D9E75':'#888780',fontWeight:700}},cad.status)
+            )
+          ),
+          h('div',{style:{fontSize:10,color:'#9999bb',lineHeight:1.6,marginBottom:10}},cad.bio),
+          h('div',{style:{fontSize:9,color:'#534AB7',fontWeight:700,marginBottom:5,textTransform:'uppercase',letterSpacing:'0.06em'}},'Active threads'),
+          h('div',{style:{display:'flex',flexDirection:'column',gap:3,marginBottom:10}},
+            cad.threads.map(function(t,i){ return h('div',{key:i,style:{fontSize:10,color:'#c2c0b6',background:'#111128',borderRadius:5,padding:'3px 8px',borderLeft:'2px solid '+cad.color+'88'}},t); })
+          ),
+          h('div',{style:{fontSize:9,color:'#534AB7',fontWeight:700,marginBottom:5,textTransform:'uppercase',letterSpacing:'0.06em'}},'Live status'),
+          h('div',{style:{fontSize:10,color:statusFetch?'#534AB7':agentStatus?'#c2c0b6':'#2a2a5e',background:'#0a0a18',borderRadius:6,padding:'7px 9px',lineHeight:1.55,minHeight:36}},statusFetch?'Polling…':agentStatus||'—'),
+          h('button',{onClick:function(){ setClickedAgent(null); setChatMode('agent'); setAgentId(cad.id); },style:{marginTop:10,width:'100%',background:cad.color,border:'none',borderRadius:6,padding:'6px',color:'#08080f',cursor:'pointer',fontSize:11,fontWeight:700}},'Open chat with '+cad.id+' →')
+        ) : null,
+
+        // Activity feed
+        h('div',{style:{position:'absolute',bottom:0,left:0,right:0,background:'linear-gradient(transparent,#08080f 72%)',padding:'28px 16px 10px',pointerEvents:'none'}},
+          h('span',{key:feedIdx,style:{fontSize:10,color:'#534AB7',animation:'fadeIn .5s ease'}},'⬤  '+ACTIVITY[feedIdx])
+        )
+      ),
+
+      // Chat panel
+      h('div',{style:{width:332,display:'flex',flexDirection:'column',borderLeft:'1px solid #1a1a3e',background:'#090910',flexShrink:0}},
+        h('div',{style:{display:'flex',borderBottom:'1px solid #1a1a3e',flexShrink:0}},
+          h('button',{style:cbS('agent'),   onClick:function(){ setChatMode('agent');  }},'💬 Agent'),
+          h('button',{style:cbS('huddle'),  onClick:function(){ setChatMode('huddle'); }},'⚡ Huddle'),
+          h('button',{style:cbS('status'),  onClick:function(){ setChatMode('status'); }},'📊 Status')
+        ),
+
+        // Agent chat panel
+        chatMode==='agent' ? h(React.Fragment,null,
+          // Agent pills
+          h('div',{style:{padding:'6px 8px',display:'flex',flexWrap:'wrap',gap:4,borderBottom:'1px solid #1a1a3e',flexShrink:0}},
+            AGENTS.map(function(ag){ return h('button',{key:ag.id,onClick:function(){ setAgentId(ag.id); setTaskResult(null); },style:{background:agentId===ag.id?ag.color:'#111120',border:'1px solid '+ag.color+'55',borderRadius:10,padding:'2px 9px',color:agentId===ag.id?'#08080f':ag.color,cursor:'pointer',fontSize:10,fontWeight:700}},ag.id); })
+          ),
+          // Agent info bar
+          h('div',{style:{padding:'5px 12px',borderBottom:'1px solid #1a1a3e',background:'#0d0d1a',flexShrink:0,display:'flex',alignItems:'center',gap:8}},
+            h('div',{style:{flex:1}},
+              h('div',{style:{fontSize:11,fontWeight:700,color:curAg&&curAg.color}},(curAg&&curAg.id)+' — '+(curAg&&curAg.role)),
+              h('div',{style:{fontSize:9,color:'#534AB7',overflow:'hidden',whiteSpace:'nowrap',textOverflow:'ellipsis'}},curAg&&curAg.threads.slice(0,2).join('  ·  '))
+            ),
+            PAPERCLIP.enabled ? h('span',{style:{fontSize:8,color:'#1D9E75',background:'#1D9E7515',border:'1px solid #1D9E7533',borderRadius:3,padding:'1px 5px'}},'Paperclip') : null
+          ),
+          // Message / Task sub-mode toggle
+          h('div',{style:{display:'flex',borderBottom:'1px solid #1a1a3e',flexShrink:0}},
+            h('button',{onClick:function(){ setChatSub('message'); setTaskResult(null); },style:{flex:1,background:chatSub==='message'?'#0d0d1a':'transparent',border:'none',borderBottom:chatSub==='message'?'2px solid #7F77DD':'2px solid transparent',color:chatSub==='message'?'#7F77DD':'#888780',padding:'5px',cursor:'pointer',fontSize:10,fontWeight:chatSub==='message'?600:400}},'Message'),
+            h('button',{onClick:function(){ setChatSub('task'); setTaskResult(null); },style:{flex:1,background:chatSub==='task'?'#0d0d1a':'transparent',border:'none',borderBottom:chatSub==='task'?'2px solid #EF9F27':'2px solid transparent',color:chatSub==='task'?'#EF9F27':'#888780',padding:'5px',cursor:'pointer',fontSize:10,fontWeight:chatSub==='task'?600:400}},'Assign Task')
+          ),
+          // Conversation thread
+          h('div',{style:{flex:1,overflowY:'auto',padding:'10px 10px 4px',display:'flex',flexDirection:'column',gap:7}},
+            !(convos[agentId]&&convos[agentId].length) ? h('div',{style:{color:'#2a2a5e',fontSize:11,textAlign:'center',marginTop:44}},'Start a conversation with '+agentId) : null,
+            (convos[agentId]||[]).map(function(m,i){
+              var isTask=m.isTask;
+              return h('div',{key:i,style:{alignSelf:m.role==='user'?'flex-end':'flex-start',maxWidth:'92%',animation:'fadeIn .2s ease'}},
+                isTask ? h('div',{style:{background:'#EF9F2715',border:'1px solid #EF9F2755',borderRadius:'8px 8px 2px 8px',padding:'6px 10px',fontSize:10,color:'#EF9F27',lineHeight:1.6,whiteSpace:'pre-line'}},m.content) :
+                h('div',{style:{background:m.role==='user'?'#1a1a3e':'#0e0e1e',border:'1px solid '+(m.role==='user'?'#2a2a5e':'#1a1a2e'),borderRadius:m.role==='user'?'10px 10px 2px 10px':'10px 10px 10px 2px',padding:'7px 10px',fontSize:11,color:m.role==='user'?'#c2c0b6':(curAg&&curAg.color),lineHeight:1.55}},m.content)
+              );
+            }),
+            busy ? h('div',{style:{alignSelf:'flex-start',fontSize:11,color:'#534AB7'}},'● ● ●') : null,
+            h('div',{ref:bottomRef})
+          ),
+          // Quick prompts (message mode only)
+          chatSub==='message' ? h('div',{style:{padding:'5px 8px',display:'flex',gap:4,borderTop:'1px solid #1a1a3e',flexShrink:0}},
+            ['Status update?',"What's next?",'Any blockers?','Summarise your threads'].map(function(q){ return h('button',{key:q,onClick:function(){ setInput(q); },style:{background:'#111120',border:'1px solid #1a1a3e',borderRadius:8,padding:'3px 7px',color:'#888780',cursor:'pointer',fontSize:9}},q); })
+          ) : null,
+          // Task form (task mode)
+          chatSub==='task' ? h('div',{style:{padding:'8px',borderTop:'1px solid #1a1a3e',display:'flex',flexDirection:'column',gap:5,flexShrink:0}},
+            taskResult ? h('div',{style:{padding:'7px 10px',borderRadius:6,background:taskResult.ok?'#1D9E7515':'#D85A3015',border:'1px solid '+(taskResult.ok?'#1D9E7555':'#D85A3055'),fontSize:10,color:taskResult.ok?'#1D9E75':'#D85A30',marginBottom:4}},taskResult.ok?('Task assigned'+(taskResult.source==='paperclip'?' via Paperclip':'')+(taskResult.taskId?' · ID '+taskResult.taskId:'')+'.'):'Assignment failed — please retry.') : null,
+            h('input',{value:taskTitle,onChange:function(e){ setTaskTitle(e.target.value); },placeholder:'Task title (required)',style:{background:'#111120',border:'1px solid #2a2a4e',borderRadius:6,padding:'6px 9px',color:'#EF9F27',fontSize:11,fontWeight:600}}),
+            h('input',{value:taskDue,onChange:function(e){ setTaskDue(e.target.value); },placeholder:'Due date (optional, e.g. 28 Mar)',style:{background:'#111120',border:'1px solid #2a2a4e',borderRadius:6,padding:'6px 9px',color:'#c2c0b6',fontSize:11}}),
+            h('div',{style:{display:'flex',gap:5}},
+              h('textarea',{value:input,onChange:function(e){ setInput(e.target.value); },placeholder:'Task details and context…',rows:3,style:{flex:1,background:'#111120',border:'1px solid #2a2a4e',borderRadius:6,padding:'6px 9px',color:'#c2c0b6',fontSize:11,resize:'none',fontFamily:'inherit'}}),
+              h('button',{onClick:sendTask,disabled:busy||!taskTitle.trim()||!input.trim(),style:{background:(busy||!taskTitle.trim()||!input.trim())?'#1a1a2e':'#EF9F27',border:'none',borderRadius:6,padding:'0 12px',color:(busy||!taskTitle.trim()||!input.trim())?'#888780':'#08080f',cursor:(busy||!taskTitle.trim()||!input.trim())?'default':'pointer',fontSize:12,fontWeight:700}},'Assign')
+            )
+          ) : null,
+          // Input bar (message mode)
+          chatSub==='message' ? h('div',{style:{padding:'7px 8px',borderTop:'1px solid #0a0a1e',display:'flex',gap:5,flexShrink:0}},
+            h('input',{value:input,onChange:function(e){ setInput(e.target.value); },
+              onKeyDown:function(e){ if(e.key==='Enter'&&!e.shiftKey){ e.preventDefault(); sendMsg(); } },
+              placeholder:'Message '+agentId+'…',
+              style:{flex:1,background:'#111120',border:'1px solid #2a2a4e',borderRadius:7,padding:'7px 10px',color:'#c2c0b6',fontSize:11}}),
+            h('button',{onClick:sendMsg,disabled:busy||!input.trim(),style:{background:(busy||!input.trim())?'#1a1a2e':'#7F77DD',border:'none',borderRadius:7,padding:'7px 13px',color:(busy||!input.trim())?'#888780':'#fff',cursor:(busy||!input.trim())?'default':'pointer',fontSize:13,fontWeight:700}},'→')
+          ) : null
+        ) : null,
+
+        // Huddle panel
+        chatMode==='huddle' ? h('div',{style:{display:'flex',flexDirection:'column',flex:1,overflow:'hidden'}},
+          // Agent picker
+          h('div',{style:{padding:'8px',borderBottom:'1px solid #1a1a3e',flexShrink:0}},
+            h('div',{style:{display:'flex',alignItems:'center',gap:6,marginBottom:7}},
+              h('span',{style:{fontSize:10,color:'#888780',flex:1}},'Select agents for this huddle:'),
+              h('button',{onClick:selectAllHuddle,style:{fontSize:9,background:'#EF9F2720',border:'1px solid #EF9F2766',borderRadius:5,padding:'2px 8px',color:'#EF9F27',cursor:'pointer',fontWeight:700}},'@all'),
+              h('button',{onClick:clearHuddle,style:{fontSize:9,background:'#88878015',border:'1px solid #88878044',borderRadius:5,padding:'2px 8px',color:'#888780',cursor:'pointer'}},'Clear')
+            ),
+            h('div',{style:{display:'flex',flexWrap:'wrap',gap:4}},
+              AGENTS.map(function(ag){
+                var sel=huddleAgents.indexOf(ag.id)!==-1;
+                return h('button',{key:ag.id,onClick:function(){ toggleHuddleAgent(ag.id); },
+                  style:{background:sel?ag.color:'#111120',border:'1px solid '+(sel?ag.color:ag.color+'44'),borderRadius:8,padding:'2px 9px',color:sel?'#08080f':ag.color+'cc',cursor:'pointer',fontSize:10,fontWeight:700,transition:'all .15s'}},
+                  ag.id
+                );
+              })
+            ),
+            huddleAgents.length>0 ? h('div',{style:{marginTop:6,fontSize:9,color:'#534AB7'}},'Huddle with: '+huddleAgents.join(', ')+' ('+huddleAgents.length+' agent'+(huddleAgents.length>1?'s':'')+')') :
+              h('div',{style:{marginTop:6,fontSize:9,color:'#D85A30'}},'Select at least one agent above')
+          ),
+          // Huddle messages
+          h('div',{style:{flex:1,overflowY:'auto',padding:'10px 10px 4px',display:'flex',flexDirection:'column',gap:8}},
+            !rtMsgs.length ? h('div',{style:{color:'#2a2a5e',fontSize:11,textAlign:'center',marginTop:30,lineHeight:1.9}},
+              'Pick your agents above then enter a topic.',h('br'),
+              h('span',{style:{fontSize:9,color:'#1a1a3e'}},'Use @all to include everyone')
+            ) : null,
+            rtMsgs.map(function(m,i){
+              if(m.type==='topic'){
+                return h('div',{key:i},
+                  h('div',{style:{textAlign:'center',fontSize:10,color:'#EF9F27',padding:'2px 0'}},'⚡ Huddle — '+m.text),
+                  h('div',{style:{textAlign:'center',fontSize:9,color:'#2a2a5e',marginTop:2}},m.agents&&m.agents.join(' · '))
+                );
+              }
+              var ag=AGENTS.find(function(a){ return a.id===m.agentId; });
+              return h('div',{key:i,style:{background:'#0e0e1e',border:'1px solid '+(ag&&ag.color)+'44',borderLeft:'3px solid '+(ag&&ag.color),borderRadius:7,padding:'7px 10px',animation:'fadeIn .3s ease'}},
+                h('div',{style:{display:'flex',alignItems:'center',gap:6,marginBottom:4}},
+                  h('div',{style:{width:6,height:6,borderRadius:'50%',background:ag&&ag.color,flexShrink:0}}),
+                  h('span',{style:{fontSize:10,color:ag&&ag.color,fontWeight:700}},m.agentId),
+                  h('span',{style:{fontSize:9,color:'#534AB7'}},' — '+m.role)
+                ),
+                h('div',{style:{fontSize:11,color:'#c2c0b6',lineHeight:1.6}},m.text)
+              );
+            }),
+            busy&&huddleActive ? h('div',{style:{fontSize:10,color:'#534AB7',textAlign:'center',padding:'8px 0'}},'Huddle in session ● ● ●') : null,
+            h('div',{ref:bottomRef})
+          ),
+          // Huddle input
+          h('div',{style:{padding:'7px 8px',borderTop:'1px solid #1a1a3e',display:'flex',flexDirection:'column',gap:5,flexShrink:0}},
+            h('div',{style:{fontSize:9,color:'#534AB7',marginBottom:2}},
+              huddleAgents.length
+                ? 'Huddling with '+huddleAgents.join(', ')
+                : 'No agents selected'
+            ),
+            h('div',{style:{display:'flex',gap:5}},
+              h('input',{value:input,onChange:function(e){ setInput(e.target.value); },
+                onKeyDown:function(e){ if(e.key==='Enter'&&!e.shiftKey){ e.preventDefault(); sendHuddle(); } },
+                placeholder:huddleAgents.length?'Huddle topic…':'Select agents first',
+                disabled:!huddleAgents.length,
+                style:{flex:1,background:'#111120',border:'1px solid #2a2a4e',borderRadius:7,padding:'7px 10px',color:'#c2c0b6',fontSize:11}}),
+              h('button',{onClick:sendHuddle,disabled:busy||!input.trim()||!huddleAgents.length,
+                style:{background:(busy||!input.trim()||!huddleAgents.length)?'#1a1a2e':'#EF9F27',border:'none',borderRadius:7,padding:'7px 13px',color:(busy||!input.trim()||!huddleAgents.length)?'#888780':'#08080f',cursor:(busy||!input.trim()||!huddleAgents.length)?'default':'pointer',fontSize:13,fontWeight:700}},'→')
+            )
+          )
+        ) : null,
+
+        // Status all
+        chatMode==='status' ? h('div',{style:{flex:1,overflowY:'auto',padding:10}},
+          h('button',{onClick:refreshStatus,disabled:statusBusy,style:{width:'100%',background:'#111120',border:'1px solid #EF9F27',borderRadius:7,padding:'8px',color:'#EF9F27',cursor:statusBusy?'wait':'pointer',fontSize:11,fontWeight:700,marginBottom:10}},statusBusy?'Polling agents…':'Refresh All Status'),
+          AGENTS.map(function(ag){
+            return h('div',{key:ag.id,style:{background:'#0e0e1e',border:'1px solid #1a1a2e',borderLeft:'3px solid '+ag.color,borderRadius:6,padding:'7px 10px',marginBottom:6}},
+              h('div',{style:{display:'flex',alignItems:'center',gap:5,marginBottom:3}},
+                h('div',{style:{width:5,height:5,borderRadius:'50%',background:ag.status==='ACTIVE'?'#1D9E75':'#222242'}}),
+                h('span',{style:{fontSize:10,color:ag.color,fontWeight:700}},ag.id),
+                h('span',{style:{fontSize:9,color:'#888780'}},ag.role)
+              ),
+              h('div',{style:{fontSize:10,color:statusMsgs[ag.id]?'#c2c0b6':'#2a2a5e',lineHeight:1.5}},statusBusy&&!statusMsgs[ag.id]?'●●●':(statusMsgs[ag.id]||'Press Refresh to poll.'))
+            );
+          })
+        ) : null,
+
+        // (input bars are now per-panel above)
+      )
+    ) : null,
+
+    // Docs tab
+    tab==='docs' ? h('div',{style:{flex:1,display:'flex',flexDirection:'column',overflow:'hidden'}},
+
+      // Header + filter bar
+      h('div',{style:{padding:'16px 24px 0',flexShrink:0}},
+        h('div',{style:{display:'flex',alignItems:'center',gap:12,marginBottom:12,flexWrap:'wrap'}},
+          h('div',{style:{fontSize:13,color:'#c2c0b6',fontWeight:600,flex:1}},'Document Repository'),
+          h('div',{style:{fontSize:10,color:'#534AB7'}},'Live from Google Drive · Click any file to open')
+        ),
+        h('div',{style:{display:'flex',gap:6,flexWrap:'wrap',paddingBottom:12,borderBottom:'1px solid #1a1a3e'}},
+          h('button',{onClick:function(){ setDocsAgent('ALL'); },
+            style:{background:docsAgent==='ALL'?'#534AB7':'#111120',border:'1px solid '+(docsAgent==='ALL'?'#534AB7':'#2a2a4e'),borderRadius:8,padding:'4px 12px',color:docsAgent==='ALL'?'#fff':'#888780',cursor:'pointer',fontSize:10,fontWeight:700}},
+            'All agents'),
+          AGENTS.map(function(ag){
+            var sel=docsAgent===ag.id;
+            return h('button',{key:ag.id,onClick:function(){ setDocsAgent(ag.id); },
+              style:{background:sel?ag.color:'#111120',border:'1px solid '+(sel?ag.color:ag.color+'44'),borderRadius:8,padding:'4px 12px',color:sel?'#08080f':ag.color,cursor:'pointer',fontSize:10,fontWeight:700,transition:'all .15s'}},ag.id);
+          })
+        )
+      ),
+
+      // Agent cards — live from Drive
+      h('div',{style:{flex:1,overflowY:'auto',padding:'14px 24px 24px'}},
+        AGENTS
+          .filter(function(ag){ return docsAgent==='ALL' || ag.id===docsAgent; })
+          .map(function(ag){
+            var result   = driveFiles[ag.id];
+            var loading  = driveLoading[ag.id];
+            var noKey    = false; // Keys handled by Worker
+            var files    = (result && result.ok) ? result.files : [];
+            var errCode  = result && !result.ok ? result.error : null;
+
+            return h('div',{key:ag.id,style:{background:'#0c0c1a',border:'1px solid #1a1a3e',borderTop:'3px solid '+ag.color,borderRadius:10,marginBottom:14,overflow:'hidden'}},
+
+              // Card header
+              h('div',{style:{padding:'11px 16px',display:'flex',alignItems:'center',gap:10,borderBottom:'1px solid #1a1a3e',background:'#0e0e20'}},
+                h('div',{style:{width:8,height:8,borderRadius:'50%',background:ag.color,flexShrink:0}}),
+                h('div',{style:{flex:1}},
+                  h('div',{style:{fontSize:12,fontWeight:700,color:ag.color}},ag.id),
+                  h('div',{style:{fontSize:10,color:'#888780'}},ag.role)
+                ),
+                // File count badge
+                result&&result.ok ? h('span',{style:{fontSize:9,color:'#534AB7',marginRight:8}},files.length+' file'+(files.length!==1?'s':'')) : null,
+                // Open folder button
+                h('button',{onClick:function(){ window.open(DRIVE_LINKS[ag.id],'_blank'); },
+                  style:{background:'#111120',border:'1px solid '+ag.color+'44',borderRadius:6,padding:'3px 9px',color:ag.color,cursor:'pointer',fontSize:9,fontWeight:700}},
+                  'Open folder ↗'),
+                // Refresh button
+                h('button',{onClick:function(){
+                    fetchedRef.current[ag.id] = false;
+                    setDriveFiles(function(p){ var n=Object.assign({},p); delete n[ag.id]; return n; });
+                    setDriveLoading(function(p){ var n=Object.assign({},p); n[ag.id]=true; return n; });
+                    fetchDriveFolder(ag.id).then(function(result){
+                      console.log('[DuCornHQ] Drive refresh for '+ag.id+':', result);
+                      setDriveFiles(function(p){ var n=Object.assign({},p); n[ag.id]=result; return n; });
+                      setDriveLoading(function(p){ var n=Object.assign({},p); n[ag.id]=false; return n; });
+                    });
+                  },
+                  style:{background:'transparent',border:'none',color:'#534AB7',cursor:'pointer',fontSize:11,marginLeft:4,padding:'0 4px'},
+                  title:'Refresh from Drive'},'↻')
+              ),
+
+              // File list / states
+              loading ? h('div',{style:{padding:'16px',fontSize:11,color:'#534AB7',textAlign:'center'}},'Loading files from Google Drive…') :
+
+              noKey ? h('div',{style:{padding:'14px 16px'}},
+                h('div',{style:{fontSize:11,color:'#EF9F27',marginBottom:4}},'Google API key not set'),
+                h('div',{style:{fontSize:10,color:'#888780',lineHeight:1.7}},'Open this HTML file in a text editor and replace YOUR_GOOGLE_API_KEY_HERE near the top with your real key. Make sure the Google Drive API is enabled on that key.')
+              ) :
+
+              errCode==='permission' ? h('div',{style:{padding:'14px 16px'}},
+                h('div',{style:{fontSize:11,color:'#D85A30',marginBottom:6}},'Folder not publicly accessible'),
+                h('div',{style:{fontSize:10,color:'#888780',lineHeight:1.9}},
+                  '1. Open this folder in Google Drive',h('br'),
+                  '2. Click Share (top right)',h('br'),
+                  '3. Under General access change from Restricted to Anyone with the link',h('br'),
+                  '4. Set role to Viewer and click Done',h('br'),
+                  '5. Click the refresh button above'
+                )
+              ) :
+
+              errCode==='bad_key' ? h('div',{style:{padding:'14px 16px'}},
+                h('div',{style:{fontSize:11,color:'#D85A30',marginBottom:4}},'Google API key invalid or Drive API not enabled'),
+                h('div',{style:{fontSize:10,color:'#888780',lineHeight:1.7}},'Go to console.cloud.google.com, open your project, go to APIs and Services, enable the Google Drive API, then check your API key under Credentials.')
+              ) :
+
+              errCode ? h('div',{style:{padding:'14px 16px'}},
+                h('div',{style:{fontSize:11,color:'#D85A30',marginBottom:4}},'Could not load files'),
+                h('div',{style:{fontSize:10,color:'#888780',lineHeight:1.6}},errCode),
+                h('div',{style:{fontSize:10,color:'#534AB7',marginTop:6}},'Check the browser console (F12) for more detail. The most common fix is to share the folder as Anyone with the link — Viewer in Google Drive.')
+              ) :
+
+              !result ? h('div',{style:{padding:'14px 16px',fontSize:10,color:'#2a2a5e'}},
+                'Waiting to load…'
+              ) :
+
+              files.length===0 ? h('div',{style:{padding:'14px 16px',fontSize:11,color:'#534AB7'}},
+                'No files in this folder yet. Add files to this Drive folder and click refresh.'
+              ) :
+
+              // File rows
+              h('div',{style:{padding:'4px 0'}},
+                files.map(function(file,fi){
+                  var ml = mimeLabel(file.mimeType);
+                  var iconColors = {D:'#7F77DD',S:'#1D9E75',P:'#D85A30',F:'#EF9F27',I:'#378ADD'};
+                  var ic = iconColors[ml.icon]||'#534AB7';
+                  return h('div',{key:file.id,
+                    onClick:function(){ window.open(file.webViewLink||DRIVE_LINKS[ag.id],'_blank'); },
+                    style:{display:'flex',alignItems:'center',gap:10,padding:'8px 16px',cursor:'pointer',borderBottom:fi<files.length-1?'1px solid #0f0f1e':'none',transition:'background .12s'},
+                    onMouseEnter:function(e){ e.currentTarget.style.background='#111120'; },
+                    onMouseLeave:function(e){ e.currentTarget.style.background='transparent'; }},
+
+                    // Type indicator
+                    h('div',{style:{width:26,height:26,borderRadius:5,background:ic+'20',border:'1px solid '+ic+'44',display:'flex',alignItems:'center',justifyContent:'center',flexShrink:0,fontSize:9,fontWeight:700,color:ic}},
+                      ml.icon
+                    ),
+
+                    // File name + modified date
+                    h('div',{style:{flex:1,minWidth:0}},
+                      h('div',{style:{fontSize:11,color:'#c2c0b6',fontWeight:500,overflow:'hidden',whiteSpace:'nowrap',textOverflow:'ellipsis'}},file.name),
+                      h('div',{style:{fontSize:9,color:'#534AB7',marginTop:1}},ml.label+(file.modifiedTime?' · '+fmtDate(file.modifiedTime):''))
+                    ),
+
+                    h('span',{style:{fontSize:10,color:'#2a2a5e',flexShrink:0}},'↗')
+                  );
+                })
+              )
+            );
+          })
+      )
+    ) : null
+  );
+}
+
+// ── Login gate ─────────────────────────────────────────────────────
+// If no board token in session, show a login screen first.
+// The token is stored in sessionStorage only (cleared when tab closes).
+function LoginScreen(){
+  var s1=React.useState(''), token=s1[0], setToken=s1[1];
+  var s2=React.useState(''), err=s2[0], setErr=s2[1];
+  var s3=React.useState(false), busy=s3[0], setBusy=s3[1];
+
+  function tryLogin(e){
+    e.preventDefault();
+    if(!token.trim()){ setErr('Please enter your board access token.'); return; }
+    setBusy(true); setErr('');
+    // Verify token against the Worker
+    fetch(WORKER_URL+'/api/paperclip/agents',{
+      headers:{'Content-Type':'application/json','Authorization':'Bearer '+token.trim()}
+    }).then(function(r){
+      if(r.ok){
+        sessionStorage.setItem('ducorn_board_token', token.trim());
+        BOARD_TOKEN = token.trim();
+        ReactDOM.createRoot(document.getElementById('root')).render(React.createElement(App));
+      } else {
+        setErr('Invalid token. Please check with your board administrator.');
+        setBusy(false);
+      }
+    }).catch(function(){
+      setErr('Cannot reach the DuCorn API. Check your connection.');
+      setBusy(false);
+    });
+  }
+
+  return React.createElement('div',{style:{
+    position:'fixed',inset:0,background:'#08080f',display:'flex',
+    flexDirection:'column',alignItems:'center',justifyContent:'center',
+    fontFamily:'-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif',padding:24
+  }},
+    React.createElement('div',{style:{marginBottom:24,textAlign:'center'}},
+      React.createElement('div',{style:{fontSize:13,fontWeight:700,color:'#EF9F27',letterSpacing:'.1em',marginBottom:6}},
+        'DUCORN INTELLIGENCE HQ'),
+      React.createElement('div',{style:{fontSize:11,color:'#534AB7'}},'Board Access')
+    ),
+    React.createElement('form',{onSubmit:tryLogin,style:{
+      background:'#0d0d1a',border:'1px solid #2a2a4e',borderRadius:10,
+      padding:'28px 32px',maxWidth:380,width:'100%'
+    }},
+      React.createElement('div',{style:{fontSize:12,color:'#888780',marginBottom:16,lineHeight:1.6}},
+        'Enter your board access token to continue.'),
+      React.createElement('input',{
+        type:'password',placeholder:'Board access token',value:token,
+        onChange:function(e){ setToken(e.target.value); },
+        style:{
+          width:'100%',background:'#060610',border:'1px solid #2a2a4e',
+          borderRadius:6,padding:'10px 12px',color:'#c2c0b6',fontSize:13,
+          marginBottom:err?8:16,boxSizing:'border-box'
+        }
+      }),
+      err ? React.createElement('div',{style:{fontSize:11,color:'#D85A30',marginBottom:14}},err) : null,
+      React.createElement('button',{
+        type:'submit',disabled:busy,
+        style:{
+          width:'100%',background:busy?'#1a1a3e':'#534AB7',border:'none',
+          borderRadius:6,padding:'10px',color:'#fff',fontSize:13,
+          fontWeight:700,cursor:busy?'not-allowed':'pointer'
+        }
+      }, busy?'Verifying…':'Enter Board')
+    )
+  );
+}
+
+// Mount — show login if no token, otherwise load app directly
+if(!BOARD_TOKEN){
+  ReactDOM.createRoot(document.getElementById('root')).render(React.createElement(LoginScreen));
+} else {
+  ReactDOM.createRoot(document.getElementById('root')).render(React.createElement(App));
+}
+</script>
+</body>
+</html>
